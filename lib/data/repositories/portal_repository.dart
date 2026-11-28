@@ -112,14 +112,21 @@ class PortalRepository {
     }
   }
 
-  /// Returns the AI's reply, or null when the AI is unavailable (caller falls back to FAQ matching).
-  Future<String?> chat(List<Map<String, String>> messages) async {
+  /// Asks the server AI. `reply` is null when the AI can't answer (caller uses the built-in assistant).
+  /// `disabled` is true when the server says the AI is switched off, so the app can stop asking.
+  Future<({String? reply, bool disabled})> chat(List<Map<String, String>> messages) async {
     try {
-      final response = await _apiClient.post(AppConstants.publicChat, data: {'messages': messages});
+      final response = await _apiClient
+          .post(AppConstants.publicChat, data: {'messages': messages})
+          .timeout(const Duration(seconds: 12));
       final reply = response.data['reply'];
-      return (reply is String && reply.trim().isNotEmpty) ? reply.trim() : null;
-    } on DioException {
-      return null;
+      return (reply: (reply is String && reply.trim().isNotEmpty) ? reply.trim() : null, disabled: false);
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      final code = data is Map ? data['code'] : null;
+      return (reply: null, disabled: code == 'ai_unavailable');
+    } catch (_) {
+      return (reply: null, disabled: false); // timeout or bad response
     }
   }
 }

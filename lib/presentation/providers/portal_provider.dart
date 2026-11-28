@@ -1,5 +1,8 @@
 import 'package:flutter/foundation.dart';
+import '../../core/assistant/portal_knowledge.dart';
 import '../../data/repositories/portal_repository.dart';
+
+export '../../core/assistant/portal_knowledge.dart' show AssistantReply, AssistantFacts;
 
 class PortalProvider with ChangeNotifier {
   final PortalRepository _repository;
@@ -32,43 +35,31 @@ class PortalProvider with ChangeNotifier {
   Future<TrackResult> track(String reference, String lastName) =>
       _repository.track(reference.trim().toUpperCase(), lastName.trim());
 
-  /// Tries the AI first; if it's off or fails, answers from the FAQs for free.
-  Future<String> askAssistant(List<Map<String, String>> history) async {
-    final ai = await _repository.chat(history);
-    if (ai != null) return ai;
+  /// Set once the server reports the AI is switched off, so later messages answer instantly.
+  bool _aiOff = false;
+
+  /// Emergencies and simple greetings are answered locally right away; other questions try the
+  /// server AI first and fall back to the free built-in assistant (built-in knowledge + FAQs).
+  Future<AssistantReply> askAssistant(
+    List<Map<String, String>> history, {
+    AssistantFacts facts = const AssistantFacts(),
+    bool preferFil = true,
+  }) async {
     final last = history.isNotEmpty ? (history.last['content'] ?? '') : '';
-    return _localAnswer(last);
-  }
+    final intent = PortalKnowledge.detectIntent(last);
+    final instant = intent == 'emergency' || intent == 'greeting' || intent == 'thanks';
 
-  static const _stop = {
-    'paano', 'ang', 'mga', 'ano', 'ako', 'the', 'how', 'what', 'and', 'for',
-    'can', 'you', 'are', 'kung', 'may', 'mag', 'nang', 'para', 'ito', 'yung',
-  };
-
-  String _localAnswer(String question) {
-    final words = question
-        .toLowerCase()
-        .split(RegExp(r'[^a-z0-9ñ]+'))
-        .where((w) => w.length > 2 && !_stop.contains(w))
-        .toSet();
-
-    FaqItem? best;
-    var bestScore = 0;
-    for (final cat in _faqs) {
-      for (final item in cat.items) {
-        final text = '${item.question} ${item.answer}'.toLowerCase();
-        var score = 0;
-        for (final w in words) {
-          if (text.contains(w)) score++;
-        }
-        if (score > bestScore) {
-          bestScore = score;
-          best = item;
-        }
-      }
+    if (!_aiOff && !instant) {
+      final ai = await _repository.chat(history);
+      if (ai.disabled) _aiOff = true;
+      if (ai.reply != null) return AssistantReply(ai.reply!);
     }
-    if (best != null && bestScore >= 1) return best.answer;
-    return 'Pasensya na po, hindi ako sigurado sa sagot diyan. '
-        'Pakitingnan ang FAQs, o magtanong po sa barangay office.';
+    if (!_loaded) await load();
+    return PortalKnowledge.answer(
+      last,
+      faqs: [for (final c in _faqs) ...c.items],
+      facts: facts,
+      preferFil: preferFil,
+    );
   }
 }
